@@ -1,0 +1,339 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/WillBeebe/probatio"
+)
+
+func TestCLIDemoOutputSchema(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"demo"}, &stdout, &stderr)
+	if code != exitOK {
+		t.Fatalf("demo exited %d, stderr=%q", code, stderr.String())
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("expected empty stderr from demo, got %q", stderr.String())
+	}
+
+	trimmed := strings.TrimSpace(stdout.String())
+	if strings.Contains(trimmed, "\n") {
+		t.Fatalf("expected single JSON object on stdout, got multiple lines: %q", trimmed)
+	}
+
+	var envelope struct {
+		Schema  string                 `json:"schema"`
+		Project string                 `json:"project"`
+		Status  string                 `json:"status"`
+		Summary string                 `json:"summary"`
+		Result  map[string]interface{} `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(trimmed), &envelope); err != nil {
+		t.Fatalf("demo stdout is not valid JSON: %v\nraw=%q", err, trimmed)
+	}
+	if envelope.Schema != "agent-report/v1" {
+		t.Fatalf("schema = %q, want agent-report/v1", envelope.Schema)
+	}
+	if envelope.Project != "probatio" {
+		t.Fatalf("project = %q, want probatio", envelope.Project)
+	}
+	if envelope.Status != "ok" {
+		t.Fatalf("status = %q, want ok", envelope.Status)
+	}
+	if strings.TrimSpace(envelope.Summary) == "" {
+		t.Fatalf("summary must not be empty")
+	}
+	if envelope.Result["verified"] != true {
+		t.Fatalf("expected verified=true in result, got %v", envelope.Result["verified"])
+	}
+
+	// Extra arguments to demo must fail with exitUsage.
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{"demo", "unexpected"}, &stdout, &stderr); code != exitUsage {
+		t.Fatalf("demo with extra args exited %d, want %d", code, exitUsage)
+	}
+}
+
+func TestCLIKeygenCommitIssueVerifyEndToEndAndFailures(t *testing.T) {
+	tmp := t.TempDir()
+	privPath := filepath.Join(tmp, "assessor.priv.pem")
+	pubPath := filepath.Join(tmp, "assessor.pub.pem")
+	otherPrivPath := filepath.Join(tmp, "other.priv.pem")
+	otherPubPath := filepath.Join(tmp, "other.pub.pem")
+
+	// 1. Keygen assessor and a second unrelated keypair.
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"keygen", "--out-private", privPath, "--out-public", pubPath}, &stdout, &stderr); code != exitOK {
+		t.Fatalf("keygen failed (%d): %s", code, stderr.String())
+	}
+	info, err := os.Stat(privPath)
+	if err != nil {
+		t.Fatalf("stat private key: %v", err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("private key mode = %o, want 0600", perm)
+	}
+	// Refuses overwrite without --force.
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{"keygen", "--out-private", privPath, "--out-public", pubPath}, &stdout, &stderr); code != exitError {
+		t.Fatalf("expected overwrite refusal exit %d, got %d", exitError, code)
+	}
+	// Generate second keypair for wrong-key negative check.
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{"keygen", "--out-private", otherPrivPath, "--out-public", otherPubPath}, &stdout, &stderr); code != exitOK {
+		t.Fatalf("keygen other failed (%d): %s", code, stderr.String())
+	}
+
+	// 2. Write uncommitted suite and held-back answer key, then commit.
+	rawSuitePath := filepath.Join(tmp, "suite.raw.json")
+	answersPath := filepath.Join(tmp, "answers.secret.json")
+	committedPath := filepath.Join(tmp, "suite.committed.json")
+
+	rawSuite := probatio.Suite{
+		Schema:      probatio.SuiteSchema,
+		SuiteID:     "cli-blind-suite",
+		Version:     "2.0.0",
+		Description: "CLI end-to-end test suite",
+		Cases: []probatio.ChallengeCase{
+			{ID: "c1", Prompt: "Q1"},
+			{ID: "c2", Prompt: "Q2"},
+		},
+	}
+	answers := probatio.AnswerKey{
+		Schema:  probatio.AnswerKeySchema,
+		SuiteID: "cli-blind-suite",
+		Version: "2.0.0",
+		Nonce:   "cli-blinding-nonce-abcdef0123456789",
+		Answers: []probatio.ExpectedAnswer{
+			{ID: "c1", Expected: "yes", MatchMode: probatio.MatchModeCaseInsensitive},
+			{ID: "c2", Expected: "42", MatchMode: probatio.MatchModeExact},
+		},
+	}
+	writeJSONFile(t, rawSuitePath, rawSuite)
+	writeJSONFile(t, answersPath, answers)
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{"commit", "--suite", rawSuitePath, "--answers", answersPath, "--out", committedPath}, &stdout, &stderr); code != exitOK {
+		t.Fatalf("commit failed (%d): %s", code, stderr.String())
+	}
+	var commitOut struct {
+		SuiteDigest string `json:"suite_digest"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &commitOut); err != nil {
+		t.Fatalf("decode commit output: %v", err)
+	}
+	if !strings.HasPrefix(commitOut.SuiteDigest, "sha256:") {
+		t.Fatalf("unexpected suite_digest: %q", commitOut.SuiteDigest)
+	}
+
+	// 3. Create agent submission and issue credential with explicit local key.
+	now := time.Date(2026, 12, 13, 21, 30, 0, 0, time.UTC)
+	subPath := filepath.Join(tmp, "submission.json")
+	credPath := filepath.Join(tmp, "credential.json")
+	sub := probatio.Submission{
+		Schema:       probatio.SubmissionSchema,
+		SuiteID:      "cli-blind-suite",
+		SuiteVersion: "2.0.0",
+		SuiteDigest:  commitOut.SuiteDigest,
+		Subject:      "agent-delta",
+		Model:        "example-model-2",
+		Toolchain:    "go1.26/cli-harness",
+		SubmittedAt:  now,
+		Responses: []probatio.SubmissionResponse{
+			{ID: "c1", Output: "YES"},
+			{ID: "c2", Output: "42"},
+		},
+	}
+	writeJSONFile(t, subPath, sub)
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{
+		"issue",
+		"--key", privPath,
+		"--issuer", "assessor-lab-1",
+		"--suite", committedPath,
+		"--answers", answersPath,
+		"--submission", subPath,
+		"--context", "local-review",
+		"--ttl", "4h",
+		"--now", now.Format(time.RFC3339),
+		"--out", credPath,
+	}, &stdout, &stderr); code != exitOK {
+		t.Fatalf("issue failed (%d): %s", code, stderr.String())
+	}
+
+	// 4. Positive verify using independently pinned key, subject, suite, and context (with --report).
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{
+		"verify",
+		"--key", pubPath,
+		"--credential", credPath,
+		"--subject", "agent-delta",
+		"--suite", committedPath,
+		"--context", "local-review",
+		"--min-score", "2",
+		"--now", now.Add(time.Hour).Format(time.RFC3339),
+		"--report",
+	}, &stdout, &stderr); code != exitOK {
+		t.Fatalf("verify failed (%d): %s", code, stderr.String())
+	}
+	var report probatio.AgentReport
+	if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
+		t.Fatalf("decode verify --report: %v", err)
+	}
+	if report.Schema != probatio.AgentReportSchema || report.Status != probatio.StatusOK {
+		t.Fatalf("unexpected verify report: %+v", report)
+	}
+
+	// 5. Negative CLI checks.
+	// 5a. Self-assessment via CLI issue.
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{
+		"issue",
+		"--key", privPath,
+		"--issuer", "agent-delta",
+		"--suite", committedPath,
+		"--answers", answersPath,
+		"--submission", subPath,
+		"--context", "local-review",
+		"--ttl", "4h",
+		"--now", now.Format(time.RFC3339),
+	}, &stdout, &stderr); code != exitError {
+		t.Fatalf("expected self-assessment issue exit %d, got %d", exitError, code)
+	}
+
+	// 5b. Context replay via CLI verify (--report emits status error).
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{
+		"verify",
+		"--key", pubPath,
+		"--credential", credPath,
+		"--subject", "agent-delta",
+		"--suite-digest", commitOut.SuiteDigest,
+		"--context", "wrong-context",
+		"--now", now.Add(time.Hour).Format(time.RFC3339),
+		"--report",
+	}, &stdout, &stderr); code != exitError {
+		t.Fatalf("expected context replay exit %d, got %d", exitError, code)
+	}
+	var errReport probatio.AgentReport
+	if err := json.Unmarshal(stdout.Bytes(), &errReport); err != nil {
+		t.Fatalf("decode error report: %v", err)
+	}
+	if errReport.Status != probatio.StatusError {
+		t.Fatalf("expected error status on replay failure, got %q", errReport.Status)
+	}
+
+	// 5c. Wrong pinned key.
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{
+		"verify",
+		"--key", otherPubPath,
+		"--credential", credPath,
+		"--subject", "agent-delta",
+		"--suite-digest", commitOut.SuiteDigest,
+		"--context", "local-review",
+		"--now", now.Add(time.Hour).Format(time.RFC3339),
+	}, &stdout, &stderr); code != exitError {
+		t.Fatalf("expected wrong pinned key exit %d, got %d", exitError, code)
+	}
+
+	// 5d. Expired credential.
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{
+		"verify",
+		"--key", pubPath,
+		"--credential", credPath,
+		"--subject", "agent-delta",
+		"--suite-digest", commitOut.SuiteDigest,
+		"--context", "local-review",
+		"--now", now.Add(5 * time.Hour).Format(time.RFC3339),
+	}, &stdout, &stderr); code != exitError {
+		t.Fatalf("expected expired credential exit %d, got %d", exitError, code)
+	}
+
+	// 5e. Tampered credential file.
+	tamperedPath := filepath.Join(tmp, "credential.tampered.json")
+	rawCred, err := os.ReadFile(credPath)
+	if err != nil {
+		t.Fatalf("read credential: %v", err)
+	}
+	tamperedCred := strings.Replace(string(rawCred), `"model": "example-model-2"`, `"model": "forged-model"`, 1)
+	if err := os.WriteFile(tamperedPath, []byte(tamperedCred), 0o644); err != nil {
+		t.Fatalf("write tampered credential: %v", err)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{
+		"verify",
+		"--key", pubPath,
+		"--credential", tamperedPath,
+		"--subject", "agent-delta",
+		"--suite-digest", commitOut.SuiteDigest,
+		"--context", "local-review",
+		"--now", now.Add(time.Hour).Format(time.RFC3339),
+	}, &stdout, &stderr); code != exitError {
+		t.Fatalf("expected tampered credential exit %d, got %d", exitError, code)
+	}
+
+	// 5f. Duplicate case in submission via CLI issue.
+	dupSubPath := filepath.Join(tmp, "submission.dup.json")
+	dupSub := sub
+	dupSub.Responses = append([]probatio.SubmissionResponse{}, sub.Responses...)
+	dupSub.Responses = append(dupSub.Responses, probatio.SubmissionResponse{ID: "c1", Output: "yes"})
+	writeJSONFile(t, dupSubPath, dupSub)
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{
+		"issue",
+		"--key", privPath,
+		"--issuer", "assessor-lab-1",
+		"--suite", committedPath,
+		"--answers", answersPath,
+		"--submission", dupSubPath,
+		"--context", "local-review",
+		"--ttl", "4h",
+		"--now", now.Format(time.RFC3339),
+	}, &stdout, &stderr); code != exitError {
+		t.Fatalf("expected duplicate case exit %d, got %d", exitError, code)
+	}
+
+	// 5g. Unknown subcommand and missing flags return exitUsage.
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{"unknown-cmd"}, &stdout, &stderr); code != exitUsage {
+		t.Fatalf("expected unknown command exit %d, got %d", exitUsage, code)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{"verify", "--key", pubPath}, &stdout, &stderr); code != exitUsage {
+		t.Fatalf("expected missing verify flags exit %d, got %d", exitUsage, code)
+	}
+}
+
+func writeJSONFile(t *testing.T, path string, v any) {
+	t.Helper()
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		t.Fatalf("marshal %s: %v", path, err)
+	}
+	if err := os.WriteFile(path, b, 0o644); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+}

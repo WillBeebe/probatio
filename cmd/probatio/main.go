@@ -102,7 +102,7 @@ func runKeygen(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "probatio keygen: --out-private and --out-public are required")
 		return exitUsage
 	}
-	if filepath.Clean(*outPriv) == filepath.Clean(*outPub) {
+	if pathsAlias(*outPriv, *outPub) {
 		fmt.Fprintln(stderr, "probatio keygen: --out-private and --out-public must be distinct paths")
 		return exitUsage
 	}
@@ -503,26 +503,88 @@ func writePrettyJSONFile(path string, v any, perm os.FileMode) error {
 	return os.WriteFile(path, data, perm)
 }
 
-func writeFileSafe(path string, data []byte, perm os.FileMode, force bool) error {
-	flags := os.O_WRONLY | os.O_CREATE
-	if force {
-		flags |= os.O_TRUNC
-	} else {
-		flags |= os.O_EXCL
+func pathsAlias(a, b string) bool {
+	if filepath.Clean(a) == filepath.Clean(b) {
+		return true
 	}
-	f, err := os.OpenFile(path, flags, perm)
+	absA, errA := filepath.Abs(a)
+	absB, errB := filepath.Abs(b)
+	if errA == nil && errB == nil && absA == absB {
+		return true
+	}
+	infoA, errA := os.Lstat(a)
+	infoB, errB := os.Lstat(b)
+	if errA == nil && errB == nil && os.SameFile(infoA, infoB) {
+		return true
+	}
+	return false
+}
+
+func writeFileSafe(path string, data []byte, perm os.FileMode, force bool) error {
+	if !force {
+		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+		if err != nil {
+			return err
+		}
+		if _, err := f.Write(data); err != nil {
+			_ = f.Close()
+			_ = os.Remove(path)
+			return err
+		}
+		if err := f.Chmod(perm); err != nil {
+			_ = f.Close()
+			_ = os.Remove(path)
+			return err
+		}
+		return f.Close()
+	}
+
+	if fi, err := os.Lstat(path); err == nil {
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("refusing to overwrite symlink %q", path)
+		}
+		if !fi.Mode().IsRegular() {
+			return fmt.Errorf("refusing to overwrite non-regular file %q", path)
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".probatio-tmp-*")
 	if err != nil {
 		return err
 	}
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
 		return err
 	}
-	if err := f.Chmod(perm); err != nil {
-		_ = f.Close()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
 		return err
 	}
-	return f.Close()
+	if perm != 0o600 {
+		if err := tmp.Chmod(perm); err != nil {
+			_ = tmp.Close()
+			return err
+		}
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 func writeJSONLine(w io.Writer, v any) error {

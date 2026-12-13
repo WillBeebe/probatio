@@ -649,6 +649,111 @@ func TestKeyPEMRoundTripAndStrictJSON(t *testing.T) {
 	if err := UnmarshalStrict([]byte(`{"schema":"probatio.suite/v1"}{"extra":1}`), &s); !errors.Is(err, ErrInvalidInput) {
 		t.Fatalf("expected ErrInvalidInput for trailing JSON, got %v", err)
 	}
+	if err := UnmarshalStrict([]byte(`{"schema":"probatio.suite/v1","suite_id":"a","suite_id":"b"}`), &s); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput for duplicate JSON key, got %v", err)
+	}
+	if err := UnmarshalStrict([]byte(`{"schema":"probatio.suite/v1","suite_id":"a","Suite_ID":"b"}`), &s); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput for case-variant duplicate JSON key, got %v", err)
+	}
+}
+
+func TestVerifySubjectKeyBindingFailClosed(t *testing.T) {
+	assessorPub, assessorPriv, suite, key, sub, suiteDigest, now := testFixture(t)
+	assessorKeyID, err := KeyID(assessorPub)
+	if err != nil {
+		t.Fatalf("KeyID(assessor): %v", err)
+	}
+
+	subjPubA, _, err := GenerateKeypair()
+	if err != nil {
+		t.Fatalf("GenerateKeypair A: %v", err)
+	}
+	subjKeyIDA, err := KeyID(subjPubA)
+	if err != nil {
+		t.Fatalf("KeyID A: %v", err)
+	}
+
+	subjPubB, _, err := GenerateKeypair()
+	if err != nil {
+		t.Fatalf("GenerateKeypair B: %v", err)
+	}
+	subjKeyIDB, err := KeyID(subjPubB)
+	if err != nil {
+		t.Fatalf("KeyID B: %v", err)
+	}
+
+	// 1. Credential issued WITHOUT SubjectPublicKey / subject_key_id must fail
+	// closed whenever VerifyOptions.SubjectKeyID is requested.
+	unboundCred, _, err := IssueCredential(suite, key, sub, IssueOptions{
+		Issuer:     "assessor-1",
+		PrivateKey: assessorPriv,
+		Context:    "ctx-1",
+		IssuedAt:   now,
+		TTL:        time.Hour,
+	})
+	if err != nil {
+		t.Fatalf("IssueCredential unbound: %v", err)
+	}
+
+	baseOpts := VerifyOptions{
+		PinnedPublicKey:     assessorPub,
+		ExpectedSubject:     sub.Subject,
+		ExpectedSuiteDigest: suiteDigest,
+		ExpectedContext:     "ctx-1",
+		Now:                 now.Add(time.Minute),
+	}
+
+	optsA := baseOpts
+	optsA.SubjectKeyID = subjKeyIDA
+	if err := VerifyCredential(unboundCred, optsA); !errors.Is(err, ErrSubjectMismatch) {
+		t.Fatalf("unbound credential + SubjectKeyID A: expected ErrSubjectMismatch, got %v", err)
+	}
+
+	optsB := baseOpts
+	optsB.SubjectKeyID = subjKeyIDB
+	if err := VerifyCredential(unboundCred, optsB); !errors.Is(err, ErrSubjectMismatch) {
+		t.Fatalf("unbound credential + SubjectKeyID B: expected ErrSubjectMismatch, got %v", err)
+	}
+
+	optsAssessor := baseOpts
+	optsAssessor.SubjectKeyID = assessorKeyID
+	if err := VerifyCredential(unboundCred, optsAssessor); !errors.Is(err, ErrSelfAssessment) {
+		t.Fatalf("unbound credential + assessor SubjectKeyID: expected ErrSelfAssessment, got %v", err)
+	}
+
+	optsWhitespace := baseOpts
+	optsWhitespace.SubjectKeyID = "   "
+	if err := VerifyCredential(unboundCred, optsWhitespace); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("whitespace-only SubjectKeyID: expected ErrInvalidInput, got %v", err)
+	}
+
+	// 2. Credential issued WITH SubjectPublicKey A passes for key A (including
+	// case-insensitive match), fails for key B, and rejects assessor key ID.
+	boundCred, _, err := IssueCredential(suite, key, sub, IssueOptions{
+		Issuer:           "assessor-1",
+		PrivateKey:       assessorPriv,
+		SubjectPublicKey: subjPubA,
+		Context:          "ctx-1",
+		IssuedAt:         now,
+		TTL:              time.Hour,
+	})
+	if err != nil {
+		t.Fatalf("IssueCredential bound: %v", err)
+	}
+	if err := VerifyCredential(boundCred, optsA); err != nil {
+		t.Fatalf("bound credential + matching SubjectKeyID A failed: %v", err)
+	}
+	optsAUpper := baseOpts
+	optsAUpper.SubjectKeyID = strings.ToUpper(subjKeyIDA)
+	if err := VerifyCredential(boundCred, optsAUpper); err != nil {
+		t.Fatalf("bound credential + uppercase matching SubjectKeyID A failed: %v", err)
+	}
+	if err := VerifyCredential(boundCred, optsB); !errors.Is(err, ErrSubjectMismatch) {
+		t.Fatalf("bound credential + different SubjectKeyID B: expected ErrSubjectMismatch, got %v", err)
+	}
+	if err := VerifyCredential(boundCred, optsAssessor); !errors.Is(err, ErrSelfAssessment) {
+		t.Fatalf("bound credential + assessor SubjectKeyID: expected ErrSelfAssessment, got %v", err)
+	}
 }
 
 func TestRunDemo(t *testing.T) {

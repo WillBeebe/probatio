@@ -158,6 +158,9 @@ func (sub Submission) Validate() error {
 	if !isNonEmptyText(sub.Subject) {
 		return fmt.Errorf("%w: submission subject is required", ErrInvalidInput)
 	}
+	if sub.SubjectKeyID != "" && !isValidToken(sub.SubjectKeyID) {
+		return fmt.Errorf("%w: submission subject_key_id must not contain outer whitespace", ErrInvalidInput)
+	}
 	if !isNonEmptyText(sub.Model) {
 		return fmt.Errorf("%w: submission model is required", ErrInvalidInput)
 	}

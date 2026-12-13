@@ -325,6 +325,140 @@ func TestCLIKeygenCommitIssueVerifyEndToEndAndFailures(t *testing.T) {
 	if code := run([]string{"verify", "--key", pubPath}, &stdout, &stderr); code != exitUsage {
 		t.Fatalf("expected missing verify flags exit %d, got %d", exitUsage, code)
 	}
+
+	// 6. Subject-key binding tests (unbound fails closed, matching passes, different fails, assessor fails).
+	subjAPriv := filepath.Join(tmp, "subjectA.priv.pem")
+	subjAPub := filepath.Join(tmp, "subjectA.pub.pem")
+	subjBPriv := filepath.Join(tmp, "subjectB.priv.pem")
+	subjBPub := filepath.Join(tmp, "subjectB.pub.pem")
+	for _, pair := range [][2]string{{subjAPriv, subjAPub}, {subjBPriv, subjBPub}} {
+		stdout.Reset()
+		stderr.Reset()
+		if code := run([]string{"keygen", "--out-private", pair[0], "--out-public", pair[1]}, &stdout, &stderr); code != exitOK {
+			t.Fatalf("keygen subject failed (%d): %s", code, stderr.String())
+		}
+	}
+
+	// 6a. Unbound credential (issued without --subject-key) must fail verify --subject-key for both A and B.
+	for _, sk := range []string{subjAPub, subjBPub} {
+		stdout.Reset()
+		stderr.Reset()
+		if code := run([]string{
+			"verify",
+			"--key", pubPath,
+			"--credential", credPath,
+			"--subject", "agent-delta",
+			"--suite", committedPath,
+			"--context", "local-review",
+			"--subject-key", sk,
+			"--now", now.Add(time.Hour).Format(time.RFC3339),
+		}, &stdout, &stderr); code != exitError {
+			t.Fatalf("unbound credential + --subject-key %s exited %d, want %d", sk, code, exitError)
+		}
+	}
+
+	// 6b. Bound credential (issued WITH --subject-key A) passes for A, fails for B, fails for assessor key.
+	boundCredPath := filepath.Join(tmp, "credential.bound.json")
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{
+		"issue",
+		"--key", privPath,
+		"--issuer", "assessor-lab-1",
+		"--suite", committedPath,
+		"--answers", answersPath,
+		"--submission", subPath,
+		"--subject-key", subjAPub,
+		"--context", "local-review",
+		"--ttl", "4h",
+		"--now", now.Format(time.RFC3339),
+		"--out", boundCredPath,
+	}, &stdout, &stderr); code != exitOK {
+		t.Fatalf("bound issue failed (%d): %s", code, stderr.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{
+		"verify",
+		"--key", pubPath,
+		"--credential", boundCredPath,
+		"--subject", "agent-delta",
+		"--suite", committedPath,
+		"--context", "local-review",
+		"--subject-key", subjAPub,
+		"--now", now.Add(time.Hour).Format(time.RFC3339),
+	}, &stdout, &stderr); code != exitOK {
+		t.Fatalf("bound credential + matching --subject-key A failed (%d): %s", code, stderr.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{
+		"verify",
+		"--key", pubPath,
+		"--credential", boundCredPath,
+		"--subject", "agent-delta",
+		"--suite", committedPath,
+		"--context", "local-review",
+		"--subject-key", subjBPub,
+		"--now", now.Add(time.Hour).Format(time.RFC3339),
+	}, &stdout, &stderr); code != exitError {
+		t.Fatalf("bound credential + different --subject-key B exited %d, want %d", code, exitError)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{
+		"verify",
+		"--key", pubPath,
+		"--credential", boundCredPath,
+		"--subject", "agent-delta",
+		"--suite", committedPath,
+		"--context", "local-review",
+		"--subject-key", pubPath,
+		"--now", now.Add(time.Hour).Format(time.RFC3339),
+	}, &stdout, &stderr); code != exitError {
+		t.Fatalf("bound credential + assessor --subject-key exited %d, want %d", code, exitError)
+	}
+
+	// 7. Keygen --force replaces pre-existing 0644 file atomically at 0600 and refuses symlinks.
+	preExistingPriv := filepath.Join(tmp, "preexisting.priv.pem")
+	preExistingPub := filepath.Join(tmp, "preexisting.pub.pem")
+	if err := os.WriteFile(preExistingPriv, []byte("old-public-content"), 0o644); err != nil {
+		t.Fatalf("seed preexisting file: %v", err)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{"keygen", "--force", "--out-private", preExistingPriv, "--out-public", preExistingPub}, &stdout, &stderr); code != exitOK {
+		t.Fatalf("keygen --force over regular file failed (%d): %s", code, stderr.String())
+	}
+	fi, err := os.Stat(preExistingPriv)
+	if err != nil {
+		t.Fatalf("stat forced private key: %v", err)
+	}
+	if perm := fi.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("forced private key mode = %o, want 0600", perm)
+	}
+
+	symlinkTarget := filepath.Join(tmp, "target.txt")
+	if err := os.WriteFile(symlinkTarget, []byte("keep-me"), 0o644); err != nil {
+		t.Fatalf("seed symlink target: %v", err)
+	}
+	symlinkPriv := filepath.Join(tmp, "symlink.priv.pem")
+	symlinkPub := filepath.Join(tmp, "symlink.pub.pem")
+	if err := os.Symlink(symlinkTarget, symlinkPriv); err != nil {
+		t.Fatalf("create symlink: %v", err)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{"keygen", "--force", "--out-private", symlinkPriv, "--out-public", symlinkPub}, &stdout, &stderr); code != exitError {
+		t.Fatalf("keygen --force over symlink exited %d, want %d", code, exitError)
+	}
+	preserved, err := os.ReadFile(symlinkTarget)
+	if err != nil || string(preserved) != "keep-me" {
+		t.Fatalf("symlink target was modified: %q, err=%v", string(preserved), err)
+	}
 }
 
 func writeJSONFile(t *testing.T, path string, v any) {

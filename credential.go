@@ -242,11 +242,18 @@ func VerifyCredential(cred Credential, opts VerifyOptions) error {
 		return err
 	}
 	if opts.SubjectKeyID != "" {
-		if strings.EqualFold(strings.TrimSpace(opts.SubjectKeyID), pinnedKeyID) {
+		expectedSubjectKeyID := strings.TrimSpace(opts.SubjectKeyID)
+		if expectedSubjectKeyID == "" {
+			return fmt.Errorf("%w: subject key ID must not be whitespace-only", ErrInvalidInput)
+		}
+		if strings.EqualFold(expectedSubjectKeyID, pinnedKeyID) {
 			return fmt.Errorf("%w: expected subject key ID equals pinned assessor key ID", ErrSelfAssessment)
 		}
-		if claims.SubjectKeyID != "" && !strings.EqualFold(claims.SubjectKeyID, strings.TrimSpace(opts.SubjectKeyID)) {
-			return fmt.Errorf("%w: credential subject_key_id %q != expected %q", ErrSubjectMismatch, claims.SubjectKeyID, opts.SubjectKeyID)
+		if strings.TrimSpace(claims.SubjectKeyID) == "" {
+			return fmt.Errorf("%w: credential omits subject_key_id required by verifier", ErrSubjectMismatch)
+		}
+		if !strings.EqualFold(claims.SubjectKeyID, expectedSubjectKeyID) {
+			return fmt.Errorf("%w: credential subject_key_id %q != expected %q", ErrSubjectMismatch, claims.SubjectKeyID, expectedSubjectKeyID)
 		}
 	}
 

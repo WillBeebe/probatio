@@ -8,9 +8,14 @@
 package probatio
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -97,6 +102,49 @@ type ExpectedAnswer struct {
 	MatchMode string `json:"match_mode,omitempty"`
 }
 
+// UnmarshalJSON decodes an ExpectedAnswer while requiring present, non-null
+// "id" and "expected" string fields (preserving explicit empty strings).
+func (a *ExpectedAnswer) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if !utf8.Valid(trimmed) {
+		return fmt.Errorf("%w: expected answer JSON is not valid UTF-8", ErrInvalidInput)
+	}
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return fmt.Errorf("%w: expected answer must be a JSON object", ErrInvalidInput)
+	}
+	if err := rejectDuplicateJSONKeys(trimmed); err != nil {
+		return err
+	}
+	var wire struct {
+		ID        *string `json:"id"`
+		Expected  *string `json:"expected"`
+		MatchMode *string `json:"match_mode"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&wire); err != nil {
+		return fmt.Errorf("%w: decode expected answer: %v", ErrInvalidInput, err)
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		return fmt.Errorf("%w: unexpected trailing JSON data in expected answer", ErrInvalidInput)
+	}
+	if wire.ID == nil {
+		return fmt.Errorf("%w: expected answer requires present, non-null \"id\" field", ErrInvalidInput)
+	}
+	if wire.Expected == nil {
+		return fmt.Errorf("%w: expected answer requires present, non-null \"expected\" field", ErrInvalidInput)
+	}
+	var matchMode string
+	if wire.MatchMode != nil {
+		matchMode = *wire.MatchMode
+	}
+	a.ID = *wire.ID
+	a.Expected = *wire.Expected
+	a.MatchMode = matchMode
+	return nil
+}
+
 // AnswerKey contains the held-back expected answers for a versioned Suite.
 // Nonce blinds low-entropy answers inside AnswerKeyCommitment.
 type AnswerKey struct {
@@ -111,6 +159,43 @@ type AnswerKey struct {
 type SubmissionResponse struct {
 	ID     string `json:"id"`
 	Output string `json:"output"`
+}
+
+// UnmarshalJSON decodes a SubmissionResponse while requiring present, non-null
+// "id" and "output" string fields (preserving explicit empty strings).
+func (r *SubmissionResponse) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if !utf8.Valid(trimmed) {
+		return fmt.Errorf("%w: submission response JSON is not valid UTF-8", ErrInvalidInput)
+	}
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return fmt.Errorf("%w: submission response must be a JSON object", ErrInvalidInput)
+	}
+	if err := rejectDuplicateJSONKeys(trimmed); err != nil {
+		return err
+	}
+	var wire struct {
+		ID     *string `json:"id"`
+		Output *string `json:"output"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&wire); err != nil {
+		return fmt.Errorf("%w: decode submission response: %v", ErrInvalidInput, err)
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		return fmt.Errorf("%w: unexpected trailing JSON data in submission response", ErrInvalidInput)
+	}
+	if wire.ID == nil {
+		return fmt.Errorf("%w: submission response requires present, non-null \"id\" field", ErrInvalidInput)
+	}
+	if wire.Output == nil {
+		return fmt.Errorf("%w: submission response requires present, non-null \"output\" field", ErrInvalidInput)
+	}
+	r.ID = *wire.ID
+	r.Output = *wire.Output
+	return nil
 }
 
 // Submission captures an agent's outputs for a committed blind Suite.

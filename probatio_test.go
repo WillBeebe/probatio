@@ -756,6 +756,133 @@ func TestVerifySubjectKeyBindingFailClosed(t *testing.T) {
 	}
 }
 
+func TestRequirePresentNonNullExpectedAndOutput(t *testing.T) {
+	badAnswerKeys := []struct {
+		name string
+		raw  string
+	}{
+		{
+			name: "missing_expected",
+			raw:  `{"schema":"probatio.answer-key/v1","suite_id":"s1","version":"1.0.0","nonce":"nonce-0123456789abcdef","answers":[{"id":"c1"}]}`,
+		},
+		{
+			name: "null_expected",
+			raw:  `{"schema":"probatio.answer-key/v1","suite_id":"s1","version":"1.0.0","nonce":"nonce-0123456789abcdef","answers":[{"id":"c1","expected":null}]}`,
+		},
+		{
+			name: "null_answer_element",
+			raw:  `{"schema":"probatio.answer-key/v1","suite_id":"s1","version":"1.0.0","nonce":"nonce-0123456789abcdef","answers":[null]}`,
+		},
+		{
+			name: "unknown_answer_field",
+			raw:  `{"schema":"probatio.answer-key/v1","suite_id":"s1","version":"1.0.0","nonce":"nonce-0123456789abcdef","answers":[{"id":"c1","expected":"ok","extra":true}]}`,
+		},
+		{
+			name: "missing_id",
+			raw:  `{"schema":"probatio.answer-key/v1","suite_id":"s1","version":"1.0.0","nonce":"nonce-0123456789abcdef","answers":[{"expected":"ok"}]}`,
+		},
+	}
+
+	for _, tc := range badAnswerKeys {
+		t.Run("answer_key/"+tc.name, func(t *testing.T) {
+			var k AnswerKey
+			if err := UnmarshalStrict([]byte(tc.raw), &k); !errors.Is(err, ErrInvalidInput) {
+				t.Fatalf("UnmarshalStrict %s: expected ErrInvalidInput, got %v", tc.name, err)
+			}
+			var k2 AnswerKey
+			if err := json.Unmarshal([]byte(tc.raw), &k2); !errors.Is(err, ErrInvalidInput) {
+				t.Fatalf("json.Unmarshal %s: expected ErrInvalidInput, got %v", tc.name, err)
+			}
+		})
+	}
+
+	dummyDigest := "sha256:" + strings.Repeat("a", 64)
+	badSubmissions := []struct {
+		name string
+		raw  string
+	}{
+		{
+			name: "missing_output",
+			raw:  `{"schema":"probatio.submission/v1","suite_id":"s1","suite_version":"1.0.0","suite_digest":"` + dummyDigest + `","subject":"a1","model":"m1","toolchain":"t1","submitted_at":"2026-12-13T21:00:00Z","responses":[{"id":"c1"}]}`,
+		},
+		{
+			name: "null_output",
+			raw:  `{"schema":"probatio.submission/v1","suite_id":"s1","suite_version":"1.0.0","suite_digest":"` + dummyDigest + `","subject":"a1","model":"m1","toolchain":"t1","submitted_at":"2026-12-13T21:00:00Z","responses":[{"id":"c1","output":null}]}`,
+		},
+		{
+			name: "null_response_element",
+			raw:  `{"schema":"probatio.submission/v1","suite_id":"s1","suite_version":"1.0.0","suite_digest":"` + dummyDigest + `","subject":"a1","model":"m1","toolchain":"t1","submitted_at":"2026-12-13T21:00:00Z","responses":[null]}`,
+		},
+		{
+			name: "unknown_response_field",
+			raw:  `{"schema":"probatio.submission/v1","suite_id":"s1","suite_version":"1.0.0","suite_digest":"` + dummyDigest + `","subject":"a1","model":"m1","toolchain":"t1","submitted_at":"2026-12-13T21:00:00Z","responses":[{"id":"c1","output":"ok","extra":1}]}`,
+		},
+		{
+			name: "missing_id",
+			raw:  `{"schema":"probatio.submission/v1","suite_id":"s1","suite_version":"1.0.0","suite_digest":"` + dummyDigest + `","subject":"a1","model":"m1","toolchain":"t1","submitted_at":"2026-12-13T21:00:00Z","responses":[{"output":"ok"}]}`,
+		},
+	}
+
+	for _, tc := range badSubmissions {
+		t.Run("submission/"+tc.name, func(t *testing.T) {
+			var s Submission
+			if err := UnmarshalStrict([]byte(tc.raw), &s); !errors.Is(err, ErrInvalidInput) {
+				t.Fatalf("UnmarshalStrict %s: expected ErrInvalidInput, got %v", tc.name, err)
+			}
+			var s2 Submission
+			if err := json.Unmarshal([]byte(tc.raw), &s2); !errors.Is(err, ErrInvalidInput) {
+				t.Fatalf("json.Unmarshal %s: expected ErrInvalidInput, got %v", tc.name, err)
+			}
+		})
+	}
+
+	// Explicit empty strings ("expected": "" and "output": "") must remain valid
+	// and grade cleanly when intentionally specified.
+	rawSuite := Suite{
+		Schema:  SuiteSchema,
+		SuiteID: "empty-expected-suite",
+		Version: "1.0.0",
+		Cases: []ChallengeCase{
+			{ID: "c1", Prompt: "Return empty string if no violations exist."},
+		},
+	}
+	var key AnswerKey
+	if err := UnmarshalStrict([]byte(`{
+		"schema":"probatio.answer-key/v1",
+		"suite_id":"empty-expected-suite",
+		"version":"1.0.0",
+		"nonce":"nonce-empty-expected-0123456789",
+		"answers":[{"id":"c1","expected":"","match_mode":"exact"}]
+	}`), &key); err != nil {
+		t.Fatalf("explicit empty expected should decode: %v", err)
+	}
+	committed, digest, err := CommitSuite(rawSuite, key)
+	if err != nil {
+		t.Fatalf("CommitSuite explicit empty: %v", err)
+	}
+	var sub Submission
+	if err := UnmarshalStrict([]byte(`{
+		"schema":"probatio.submission/v1",
+		"suite_id":"empty-expected-suite",
+		"suite_version":"1.0.0",
+		"suite_digest":"`+digest+`",
+		"subject":"agent-1",
+		"model":"model-1",
+		"toolchain":"go1.26",
+		"submitted_at":"2026-12-13T21:00:00Z",
+		"responses":[{"id":"c1","output":""}]
+	}`), &sub); err != nil {
+		t.Fatalf("explicit empty output should decode: %v", err)
+	}
+	grade, err := GradeSubmission(committed, key, sub)
+	if err != nil {
+		t.Fatalf("GradeSubmission explicit empty: %v", err)
+	}
+	if grade.Score != 1 || grade.Denominator != 1 {
+		t.Fatalf("got score %d/%d, want 1/1 for explicit empty strings", grade.Score, grade.Denominator)
+	}
+}
+
 func TestRunDemo(t *testing.T) {
 	report, err := RunDemo()
 	if err != nil {

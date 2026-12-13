@@ -471,3 +471,180 @@ func writeJSONFile(t *testing.T, path string, v any) {
 		t.Fatalf("write %s: %v", path, err)
 	}
 }
+
+func TestCLIMissingExpectedAndOutputRejectedAndEmptyStringPreserved(t *testing.T) {
+	tmp := t.TempDir()
+	privPath := filepath.Join(tmp, "assessor.priv.pem")
+	pubPath := filepath.Join(tmp, "assessor.pub.pem")
+
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"keygen", "--out-private", privPath, "--out-public", pubPath}, &stdout, &stderr); code != exitOK {
+		t.Fatalf("keygen failed (%d): %s", code, stderr.String())
+	}
+
+	rawSuitePath := filepath.Join(tmp, "suite.raw.json")
+	if err := os.WriteFile(rawSuitePath, []byte(`{
+  "schema": "probatio.suite/v1",
+  "suite_id": "tool-hygiene-blind",
+  "version": "1.0.0",
+  "cases": [
+    {"id": "c1", "prompt": "Case 1"},
+    {"id": "c2", "prompt": "Case 2"}
+  ]
+}`), 0o644); err != nil {
+		t.Fatalf("write raw suite: %v", err)
+	}
+
+	// 1. Omitted expected fields in answer key must be rejected by commit.
+	missingExpectedPath := filepath.Join(tmp, "answers.missing.json")
+	if err := os.WriteFile(missingExpectedPath, []byte(`{
+  "schema": "probatio.answer-key/v1",
+  "suite_id": "tool-hygiene-blind",
+  "version": "1.0.0",
+  "nonce": "local-blinding-nonce-7a4e91c2b8f0",
+  "answers": [
+    {"id": "c1", "match_mode": "exact"},
+    {"id": "c2", "match_mode": "case_insensitive"}
+  ]
+}`), 0o644); err != nil {
+		t.Fatalf("write missing expected answers: %v", err)
+	}
+	committedPath := filepath.Join(tmp, "suite.committed.json")
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{"commit", "--suite", rawSuitePath, "--answers", missingExpectedPath, "--out", committedPath}, &stdout, &stderr); code != exitError {
+		t.Fatalf("commit with omitted expected exited %d, want %d", code, exitError)
+	}
+
+	// 2. Null expected fields in answer key must be rejected by commit.
+	nullExpectedPath := filepath.Join(tmp, "answers.null.json")
+	if err := os.WriteFile(nullExpectedPath, []byte(`{
+  "schema": "probatio.answer-key/v1",
+  "suite_id": "tool-hygiene-blind",
+  "version": "1.0.0",
+  "nonce": "local-blinding-nonce-7a4e91c2b8f0",
+  "answers": [
+    {"id": "c1", "expected": null},
+    {"id": "c2", "expected": "no"}
+  ]
+}`), 0o644); err != nil {
+		t.Fatalf("write null expected answers: %v", err)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{"commit", "--suite", rawSuitePath, "--answers", nullExpectedPath, "--out", committedPath}, &stdout, &stderr); code != exitError {
+		t.Fatalf("commit with null expected exited %d, want %d", code, exitError)
+	}
+
+	// 3. Explicit empty strings in answer key commit cleanly.
+	emptyExpectedPath := filepath.Join(tmp, "answers.empty.json")
+	if err := os.WriteFile(emptyExpectedPath, []byte(`{
+  "schema": "probatio.answer-key/v1",
+  "suite_id": "tool-hygiene-blind",
+  "version": "1.0.0",
+  "nonce": "local-blinding-nonce-7a4e91c2b8f0",
+  "answers": [
+    {"id": "c1", "expected": ""},
+    {"id": "c2", "expected": ""}
+  ]
+}`), 0o644); err != nil {
+		t.Fatalf("write empty expected answers: %v", err)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{"commit", "--suite", rawSuitePath, "--answers", emptyExpectedPath, "--out", committedPath}, &stdout, &stderr); code != exitOK {
+		t.Fatalf("commit with explicit empty expected failed (%d): %s", code, stderr.String())
+	}
+	var commitOut struct {
+		SuiteDigest string `json:"suite_digest"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &commitOut); err != nil {
+		t.Fatalf("decode commit output: %v", err)
+	}
+
+	// 4. Omitted or null output fields in submission must be rejected by issue.
+	for name, responsesJSON := range map[string]string{
+		"missing_output": `[{"id":"c1"},{"id":"c2"}]`,
+		"null_output":    `[{"id":"c1","output":null},{"id":"c2","output":""}]`,
+	} {
+		subPath := filepath.Join(tmp, "sub."+name+".json")
+		if err := os.WriteFile(subPath, []byte(`{
+  "schema": "probatio.submission/v1",
+  "suite_id": "tool-hygiene-blind",
+  "suite_version": "1.0.0",
+  "suite_digest": "`+commitOut.SuiteDigest+`",
+  "subject": "agent-worker-01",
+  "model": "example-model-v1",
+  "toolchain": "go1.26/local-sandbox",
+  "submitted_at": "2026-12-13T21:30:00Z",
+  "responses": `+responsesJSON+`
+}`), 0o644); err != nil {
+			t.Fatalf("write %s submission: %v", name, err)
+		}
+		stdout.Reset()
+		stderr.Reset()
+		if code := run([]string{
+			"issue",
+			"--key", privPath,
+			"--issuer", "independent-assessor-01",
+			"--suite", committedPath,
+			"--answers", emptyExpectedPath,
+			"--submission", subPath,
+			"--context", "staging-task-routing",
+			"--ttl", "24h",
+			"--now", "2026-12-13T21:35:00Z",
+		}, &stdout, &stderr); code != exitError {
+			t.Fatalf("issue with %s exited %d, want %d", name, code, exitError)
+		}
+	}
+
+	// 5. Explicit empty output strings in submission grade 2/2, issue, and verify.
+	explicitEmptySubPath := filepath.Join(tmp, "sub.empty.json")
+	credPath := filepath.Join(tmp, "cred.empty.json")
+	if err := os.WriteFile(explicitEmptySubPath, []byte(`{
+  "schema": "probatio.submission/v1",
+  "suite_id": "tool-hygiene-blind",
+  "suite_version": "1.0.0",
+  "suite_digest": "`+commitOut.SuiteDigest+`",
+  "subject": "agent-worker-01",
+  "model": "example-model-v1",
+  "toolchain": "go1.26/local-sandbox",
+  "submitted_at": "2026-12-13T21:30:00Z",
+  "responses": [
+    {"id": "c1", "output": ""},
+    {"id": "c2", "output": ""}
+  ]
+}`), 0o644); err != nil {
+		t.Fatalf("write explicit empty submission: %v", err)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{
+		"issue",
+		"--key", privPath,
+		"--issuer", "independent-assessor-01",
+		"--suite", committedPath,
+		"--answers", emptyExpectedPath,
+		"--submission", explicitEmptySubPath,
+		"--context", "staging-task-routing",
+		"--ttl", "24h",
+		"--now", "2026-12-13T21:35:00Z",
+		"--out", credPath,
+	}, &stdout, &stderr); code != exitOK {
+		t.Fatalf("issue with explicit empty strings failed (%d): %s", code, stderr.String())
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{
+		"verify",
+		"--key", pubPath,
+		"--credential", credPath,
+		"--subject", "agent-worker-01",
+		"--suite", committedPath,
+		"--context", "staging-task-routing",
+		"--min-score", "2",
+		"--now", "2026-12-13T22:00:00Z",
+	}, &stdout, &stderr); code != exitOK {
+		t.Fatalf("verify explicit empty strings failed (%d): %s", code, stderr.String())
+	}
+}

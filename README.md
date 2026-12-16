@@ -1,5 +1,7 @@
 # probatio
 
+**Maintenance only.** Standalone feature development is paused. The [Instantia replay drill](https://github.com/WillBeebe/instantia/tree/main/admission) still uses this module. Preserve its public API, pinned versions and fixtures for reproducibility. Limit changes to compatibility, correctness and security fixes.
+
 Experimental Go 1.26 library and CLI (`github.com/WillBeebe/probatio`) for **portable agent qualification based on a blind challenge**.
 
 > **Experimental / No High-Stakes Use**

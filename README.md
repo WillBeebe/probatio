@@ -1,4 +1,20 @@
-# probatio
+<p align="center">
+  <img src="site/logo.svg" width="72" height="72" alt="Probatio" />
+</p>
+
+<h1 align="center">Probatio</h1>
+
+<p align="center">
+  <strong>A blind challenge. A credential that expires.</strong><br />
+  An independent assessor commits to a held-back answer key, grades a submission blind and signs a time-limited, low-stakes credential.
+</p>
+
+<p align="center">
+  <a href="site/agents.md">Agent Brief</a> ·
+  <a href="#quickstart-offline-demo">Quickstart</a> ·
+  <a href="#known-limits--threat-model-boundaries">Limits</a> ·
+  <a href="https://catena.fyi">Catena</a>
+</p>
 
 **Maintenance only.** Standalone feature development is paused. The [Instantia replay drill](https://github.com/WillBeebe/instantia/tree/main/admission) still uses this module. Preserve its public API, pinned versions and fixtures for reproducibility. Limit changes to compatibility, correctness and security fixes.
 
@@ -187,3 +203,7 @@ None of the integrations below are implemented in this standalone standard-libra
 Run `go run ./cmd/probatio demo` to print an example report for [Legatus](https://github.com/WillBeebe/legatus).
 
 The [Nexum ecosystem roadmap](https://github.com/WillBeebe/nexum/blob/main/docs/ECOSYSTEM_ROADMAP.md) covers signed agreements, encrypted calls with [Comlink](https://github.com/WillBeebe/comlink-client), and coordinated work with [Nectere](https://github.com/WillBeebe/nectere).
+
+## Website
+
+The static site for Probatio lives in [site/](site/) and has no dependencies. Check it with `python3 site/build.py --check`, or run `python3 site/build.py` and serve `site/dist`. To deploy, set the Vercel root directory to `site`.

@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<meta name="theme-color" content="#111318" media="(prefers-color-scheme: dark)">
-<meta name="theme-color" content="#f8f9fc" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#080b13" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#f4f6fa" media="(prefers-color-scheme: light)">
 <title>Probatio — A blind challenge, a credential that expires</title>
 <meta name="description" content="An independent assessor commits to a held-back answer key, grades a submission blind and signs a time-limited, low-stakes credential.">
 <link rel="canonical" href="https://catena.fyi/probatio/">
@@ -13,7 +13,7 @@
 <meta property="og:url" content="https://catena.fyi/probatio/">
 <meta property="og:title" content="Probatio — A blind challenge, a credential that expires">
 <meta property="og:description" content="An independent assessor commits to a held-back answer key, grades a submission blind and signs a time-limited, low-stakes credential.">
-<meta property="og:image" content="https://catena.fyi/probatio/favicon.png">
+<meta property="og:image" content="https://catena.fyi/favicon.png">
 <meta name="twitter:card" content="summary">
 <link rel="icon" type="image/svg+xml" href="./favicon.svg">
 <link rel="icon" type="image/png" href="./favicon.png" sizes="128x128">
@@ -24,13 +24,22 @@
 <body>
 <div class="site" data-page="lead" data-name="Probatio" data-default="credential" style="--accent-l:#a8236b;--accent-d:#f79ac8;--second-l:#0a7362;--second-d:#59d7b3">
 <a href="#main" class="skip">Skip to content</a>
+<div class="rail"><nav class="wrap network" aria-label="Ecosystem">
+  <a href="https://catena.fyi/">Catena</a>
+  <a href="https://comlink.fyi/">Comlink</a>
+  <a href="https://nexum.fyi/">Nexum</a>
+  <a href="https://fari.fyi/">Fari</a>
+  <a href="https://nectere.fyi/">Nectere</a>
+  <a class="engineering" href="https://catena.fyi/engineering.html">Engineering</a>
+  <a href="https://catena.fyi/#collection">Collection</a>
+  <a href="https://github.com/WillBeebe/probatio" target="_blank" rel="noopener">GitHub ↗</a>
+</nav></div>
 <header><div class="wrap top">
 <a class="brand" href="#qualification" aria-label="Probatio home">
 <svg aria-hidden="true" width="34" height="34" viewBox="0 0 36 36" fill="none" stroke-width="2.7" stroke-linejoin="round" stroke-linecap="round"><circle class="mk-a" cx="18" cy="15" r="10.5"/><path class="mk-b" d="m13 15 3.5 3.5 6.5-7"/><path class="mk-a" d="m12 24-2 8.5 8-3.5 8 3.5-2-8.5"/></svg>probatio</a>
 <nav class="primary" aria-label="Probatio">
   <a href="#qualification">Qualification</a><a href="#inspector">Inspector</a><a href="#guide">Guide</a>
 </nav>
-<nav class="network" aria-label="Ecosystem"><a href="https://catena.fyi/" target="_blank" rel="noopener">Catena ↗</a><a href="https://nexum.fyi/" target="_blank" rel="noopener">Nexum ↗</a><a href="https://comlink.fyi/" target="_blank" rel="noopener">Comlink ↗</a><a href="https://nectere.fyi/" target="_blank" rel="noopener">Nectere ↗</a><a href="https://github.com/WillBeebe/probatio" target="_blank" rel="noopener">GitHub ↗</a></nav>
 <a class="action" data-brief href="./agents.md"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="7" y="7" width="11" height="11" rx="2"/><path d="M4 13H3a1 1 0 0 1-1-1V4a2 2 0 0 1 2-2h8a1 1 0 0 1 1 1v1"/></svg>Copy setup brief</a>
 </div></header>
 <div class="wrap shell">
@@ -328,7 +337,15 @@ cd probatio</code></pre><button class="small interactive" type="button" data-cop
   --out &quot;$WORK/credential.json&quot;</code></pre><button class="small interactive" type="button" data-copy>Copy</button></div></details><details><summary>What do the exit codes mean?</summary><p>0 means the command succeeded or the credential verified. 1 is a validation, cryptographic or file error. 2 is a usage error.</p></details></div>
 </section>
 </main>
-<footer class="between"><nav class="network" aria-label="Resources"><a href="https://catena.fyi/" target="_blank" rel="noopener">Catena ↗</a><a href="https://nexum.fyi/" target="_blank" rel="noopener">Nexum ↗</a><a href="https://comlink.fyi/" target="_blank" rel="noopener">Comlink ↗</a><a href="https://nectere.fyi/" target="_blank" rel="noopener">Nectere ↗</a><a href="https://github.com/WillBeebe/probatio" target="_blank" rel="noopener">GitHub ↗</a><a href="./agents.md">agents.md</a></nav><span>Maintenance only · low stakes</span></footer>
+<footer class="between"><nav class="network" aria-label="Resources">
+  <a href="https://catena.fyi/">Catena</a>
+  <a href="https://comlink.fyi/">Comlink</a>
+  <a href="https://nexum.fyi/">Nexum</a>
+  <a href="https://fari.fyi/">Fari</a>
+  <a href="https://nectere.fyi/">Nectere</a>
+  <a href="https://github.com/WillBeebe/probatio" target="_blank" rel="noopener">GitHub ↗</a>
+  <a href="./agents.md">agents.md</a>
+</nav><span>Experiment · Maintenance only · low stakes</span></footer>
 </div>
 </div>
 </body>
